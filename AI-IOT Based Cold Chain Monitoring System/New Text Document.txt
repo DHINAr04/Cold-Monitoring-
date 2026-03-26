@@ -1,0 +1,502 @@
+#server.py
+
+from flask import Flask, render_template, request, jsonify
+import pandas as pd
+import joblib
+
+app = Flask(__name__)
+
+model = joblib.load("best_spoilage_model.pkl")
+
+
+# -------------------------------
+# CREATE DATAFRAME FOR PREDICTION
+# -------------------------------
+def make_df(fruit,temp,humidity,co2,days):
+
+    temp_humidity = temp*humidity
+    gas_ratio = co2/humidity
+
+    return pd.DataFrame([{
+        "Fruit":fruit,
+        "Temp":temp,
+        "Humidity":humidity,
+        "CO2":co2,
+        "Days":days,
+        "Temp_Humidity":temp_humidity,
+        "Gas_Ratio":gas_ratio
+    }])
+
+
+# --------------------------------
+# FIND MAXIMUM SAFE ZONE (FAST)
+# --------------------------------
+def find_best_zone(fruit,temp,humidity,co2,days):
+
+    best = None
+    best_prob = 1.0
+
+    step_temp = [-2,-1,0,1]
+    step_hum = [-5,-2,0,2]
+    step_co2 = [-30,-15,0]
+
+    for _ in range(8):
+
+        improved = False
+
+        for dt in step_temp:
+            for dh in step_hum:
+                for dc in step_co2:
+
+                    t = temp + dt
+                    h = humidity + dh
+                    c = co2 + dc
+
+                    if h <= 10:
+                        continue
+
+                    df = make_df(fruit,t,h,c,days)
+
+                    prob = model.predict_proba(df)[0][1]
+
+                    if prob < best_prob:
+
+                        best_prob = prob
+                        best = (t,h,c)
+                        improved = True
+
+        if not improved:
+            break
+
+        temp,humidity,co2 = best
+
+        if best_prob < 0.5:
+            break
+
+    if best:
+
+        return {
+            "Temp":round(best[0],1),
+            "Humidity":round(best[1],1),
+            "CO2":round(best[2],1),
+            "risk":round(best_prob*100,2)
+        }
+
+    return None
+
+
+# -------------------------------
+# HOME PAGE
+# -------------------------------
+@app.route("/")
+def home():
+    return render_template("index.html")
+
+
+# -------------------------------
+# PREDICTION API
+# -------------------------------
+@app.route("/predict",methods=["POST"])
+def predict():
+
+    fruit = request.form["fruit"]
+    temp = float(request.form["temp"])
+    humidity = float(request.form["humidity"])
+    co2 = float(request.form["co2"])
+    days = float(request.form["days"])
+
+    df = make_df(fruit,temp,humidity,co2,days)
+
+    pred = model.predict(df)[0]
+    prob = model.predict_proba(df)[0][1]
+
+    suggestion = None
+    adjustment = None
+
+    if pred == 1:
+
+        suggestion = find_best_zone(
+            fruit,temp,humidity,co2,days
+        )
+
+        if suggestion:
+
+            adjustment = {
+                "Temp":round(suggestion["Temp"]-temp,1),
+                "Humidity":round(suggestion["Humidity"]-humidity,1),
+                "CO2":round(suggestion["CO2"]-co2,1)
+            }
+
+        result = f"Spoiled ⚠ (Risk {prob*100:.1f}%)"
+
+    else:
+
+        result = f"Safe ✓ (Confidence {(1-prob)*100:.1f}%)"
+
+    return jsonify({
+        "result":result,
+        "suggestion":suggestion,
+        "adjustment":adjustment
+    })
+
+
+if __name__ == "__main__":
+    app.run(debug=True)
+
+
+----------------------------
+
+
+
+ #train_model.py
+
+
+import pandas as pd
+import joblib
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import accuracy_score, confusion_matrix, classification_report
+
+from catboost import CatBoostClassifier
+
+
+# -----------------------------
+# LOAD DATASET
+# -----------------------------
+data = pd.read_csv("datasets/Dataset.csv")
+
+print("\nDataset Preview\n")
+print(data.head())
+
+
+# -----------------------------
+# CLEAN DATA
+# -----------------------------
+data["Spoiled"] = data["Spoiled"].map({"Yes":1,"No":0})
+
+
+# -----------------------------
+# DATASET VISUALIZATION
+# -----------------------------
+
+# Spoiled vs Safe
+plt.figure()
+sns.countplot(x="Spoiled", data=data)
+plt.title("Spoiled vs Safe Samples")
+plt.show()
+
+
+# Fruit distribution
+plt.figure()
+sns.countplot(x="Fruit", data=data)
+plt.title("Fruit Distribution")
+plt.xticks(rotation=45)
+plt.show()
+
+
+# Temperature distribution
+plt.figure()
+sns.histplot(data["Temp"], kde=True)
+plt.title("Temperature Distribution")
+plt.show()
+
+
+# Humidity distribution
+plt.figure()
+sns.histplot(data["Humidity"], kde=True)
+plt.title("Humidity Distribution")
+plt.show()
+
+
+# CO2 distribution
+plt.figure()
+sns.histplot(data["CO2"], kde=True)
+plt.title("CO2 Distribution")
+plt.show()
+
+
+# -----------------------------
+# FEATURE ENGINEERING
+# -----------------------------
+data["Temp_Humidity"] = data["Temp"] * data["Humidity"]
+data["Gas_Ratio"] = data["CO2"] / data["Humidity"]
+
+
+# -----------------------------
+# CORRELATION HEATMAP
+# -----------------------------
+plt.figure(figsize=(8,6))
+sns.heatmap(data.corr(numeric_only=True), annot=True, cmap="coolwarm")
+plt.title("Feature Correlation Heatmap")
+plt.show()
+
+
+# -----------------------------
+# FEATURES
+# -----------------------------
+X = data[[
+    "Fruit",
+    "Temp",
+    "Humidity",
+    "CO2",
+    "Days",
+    "Temp_Humidity",
+    "Gas_Ratio"
+]]
+
+y = data["Spoiled"]
+
+
+# -----------------------------
+# TRAIN TEST SPLIT
+# -----------------------------
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y,
+    test_size=0.2,
+    random_state=42
+)
+
+
+# -----------------------------
+# CATBOOST MODEL
+# -----------------------------
+model = CatBoostClassifier(
+    iterations=500,
+    depth=6,
+    learning_rate=0.1,
+    loss_function='Logloss',
+    verbose=False
+)
+
+model.fit(X_train, y_train, cat_features=[0])
+
+
+# -----------------------------
+# PREDICTION
+# -----------------------------
+pred = model.predict(X_test)
+
+
+# -----------------------------
+# ACCURACY
+# -----------------------------
+accuracy = accuracy_score(y_test, pred)
+
+print("\nModel Accuracy:", accuracy)
+
+print("\nClassification Report\n")
+print(classification_report(y_test, pred))
+
+
+# -----------------------------
+# CONFUSION MATRIX
+# -----------------------------
+cm = confusion_matrix(y_test, pred)
+
+plt.figure()
+sns.heatmap(cm, annot=True, cmap="Blues",
+            xticklabels=["Safe","Spoiled"],
+            yticklabels=["Safe","Spoiled"])
+
+plt.title("Confusion Matrix")
+plt.xlabel("Predicted")
+plt.ylabel("Actual")
+plt.show()
+
+
+# -----------------------------
+# FEATURE IMPORTANCE
+# -----------------------------
+importance = model.get_feature_importance()
+
+features = [
+    "Fruit",
+    "Temp",
+    "Humidity",
+    "CO2",
+    "Days",
+    "Temp_Humidity",
+    "Gas_Ratio"
+]
+
+plt.figure()
+sns.barplot(x=importance, y=features)
+
+plt.title("Feature Importance")
+plt.show()
+
+
+# -----------------------------
+# SAVE MODEL
+# -----------------------------
+joblib.dump(model,"catboost_model.pkl")
+
+print("\nModel saved successfully")
+
+
+-----
+
+webpage
+
+<!DOCTYPE html>
+<html>
+
+<head>
+
+<title>AI Cold Chain Monitoring</title>
+
+<style>
+
+body{
+font-family:Arial;
+background:#f4f6f9;
+text-align:center;
+}
+
+.container{
+width:540px;
+margin:auto;
+margin-top:40px;
+background:white;
+padding:25px;
+border-radius:12px;
+box-shadow:0 0 10px rgba(0,0,0,0.2);
+}
+
+input[type=range]{
+width:100%;
+}
+
+button{
+padding:10px 20px;
+background:#2e86de;
+border:none;
+color:white;
+font-size:16px;
+border-radius:6px;
+cursor:pointer;
+}
+
+.result{
+font-size:18px;
+margin-top:15px;
+}
+
+</style>
+
+<script>
+
+function predict(){
+
+let fruit=document.getElementById("fruit").value
+let temp=document.getElementById("temp").value
+let hum=document.getElementById("hum").value
+let co2=document.getElementById("co2").value
+let days=document.getElementById("days").value
+
+let formData=new FormData()
+
+formData.append("fruit",fruit)
+formData.append("temp",temp)
+formData.append("humidity",hum)
+formData.append("co2",co2)
+formData.append("days",days)
+
+fetch("/predict",{method:"POST",body:formData})
+.then(res=>res.json())
+.then(data=>{
+
+document.getElementById("result").innerHTML=data.result
+
+if(data.suggestion){
+
+document.getElementById("suggest").innerHTML =
+"<b>Maximum Safe Zone</b><br>"+
+"Temp: "+data.suggestion.Temp+" °C<br>"+
+"Humidity: "+data.suggestion.Humidity+" %<br>"+
+"CO₂: "+data.suggestion.CO2+" ppm<br>"+
+"Estimated Risk: "+data.suggestion.risk+" %"
+
+document.getElementById("adjust").innerHTML =
+"<b>Adjustment Needed</b><br>"+
+"Temp change: "+data.adjustment.Temp+" °C<br>"+
+"Humidity change: "+data.adjustment.Humidity+" %<br>"+
+"CO₂ change: "+data.adjustment.CO2+" ppm"
+
+}else{
+
+document.getElementById("suggest").innerHTML=""
+document.getElementById("adjust").innerHTML=""
+
+}
+
+})
+
+}
+
+</script>
+
+</head>
+
+<body>
+
+<div class="container">
+
+<h2>AI-IoT Cold Chain Monitoring</h2>
+
+<p>Fruit</p>
+
+<select id="fruit">
+<option>Banana</option>
+<option>Apple</option>
+<option>Plum</option>
+<option>Tomato</option>
+<option>Litchi</option>
+</select>
+
+<br><br>
+
+Temperature: <span id="tval">25</span>
+<input type="range" min="0" max="40" value="25"
+id="temp"
+oninput="tval.innerText=this.value">
+
+<br><br>
+
+Humidity: <span id="hval">60</span>
+<input type="range" min="20" max="100" value="60"
+id="hum"
+oninput="hval.innerText=this.value">
+
+<br><br>
+
+CO₂: <span id="cval">400</span>
+<input type="range" min="350" max="600" value="400"
+id="co2"
+oninput="cval.innerText=this.value">
+
+<br><br>
+
+Storage Days: <span id="dval">3</span>
+<input type="range" min="1" max="10" value="3"
+id="days"
+oninput="dval.innerText=this.value">
+
+<br><br>
+
+<button onclick="predict()">Predict Spoilage</button>
+
+<div class="result" id="result"></div>
+
+<p id="suggest"></p>
+
+<p id="adjust"></p>
+
+</div>
+
+</body>
+
+</html>
+

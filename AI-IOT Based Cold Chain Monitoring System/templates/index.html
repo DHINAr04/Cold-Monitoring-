@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+
+<title>AI Cold Chain Monitoring</title>
+
+<style>
+
+body{
+font-family:Arial;
+background:#f4f6f9;
+text-align:center;
+}
+
+.container{
+width:520px;
+margin:auto;
+background:white;
+margin-top:40px;
+padding:25px;
+border-radius:12px;
+box-shadow:0 0 10px rgba(0,0,0,0.2);
+}
+
+input[type=range]{
+width:100%;
+}
+
+button{
+padding:10px 20px;
+background:#2e86de;
+color:white;
+border:none;
+border-radius:6px;
+cursor:pointer;
+}
+
+</style>
+
+<script>
+
+function predict(){
+
+let fruit=document.getElementById("fruit").value
+let temp=document.getElementById("temp").value
+let hum=document.getElementById("hum").value
+let co2=document.getElementById("co2").value
+let days=document.getElementById("days").value
+
+let formData=new FormData()
+
+formData.append("fruit",fruit)
+formData.append("temp",temp)
+formData.append("humidity",hum)
+formData.append("co2",co2)
+formData.append("days",days)
+
+fetch("/predict",{method:"POST",body:formData})
+.then(res=>res.json())
+.then(data=>{
+
+document.getElementById("result").innerHTML=data.result
+
+if(data.shelf_life){
+
+document.getElementById("life").innerHTML =
+"Estimated Shelf Life: "+data.shelf_life.toFixed(1)+" days"
+
+}else{
+
+document.getElementById("life").innerHTML=""
+
+}
+
+if(data.suggestion){
+
+document.getElementById("suggest").innerHTML=
+"<b>Recommended Safe Zone</b><br>"+
+"Temp: "+data.suggestion.Temp+" °C<br>"+
+"Humidity: "+data.suggestion.Humidity+" %<br>"+
+"CO₂: "+data.suggestion.CO2+" ppm"
+
+document.getElementById("adjust").innerHTML=
+"<b>Adjustment Needed</b><br>"+
+"Temp change: "+data.adjustment.Temp+" °C<br>"+
+"Humidity change: "+data.adjustment.Humidity+" %<br>"+
+"CO₂ change: "+data.adjustment.CO2+" ppm"
+
+}else{
+
+document.getElementById("suggest").innerHTML=""
+document.getElementById("adjust").innerHTML=""
+
+}
+
+})
+
+}
+
+</script>
+
+</head>
+
+<body>
+
+<div class="container">
+
+<h2>AI-IoT Cold Chain Monitoring</h2>
+
+<p>Fruit</p>
+
+<select id="fruit">
+<option>Banana</option>
+<option>Apple</option>
+<option>Plum</option>
+<option>Tomato</option>
+<option>Litchi</option>
+</select>
+
+<br><br>
+
+Temperature: <span id="tval">25</span>
+
+<input type="range" min="0" max="40" value="25"
+id="temp"
+oninput="tval.innerText=this.value">
+
+<br><br>
+
+Humidity: <span id="hval">60</span>
+
+<input type="range" min="20" max="100" value="60"
+id="hum"
+oninput="hval.innerText=this.value">
+
+<br><br>
+
+CO₂: <span id="cval">400</span>
+
+<input type="range" min="350" max="600" value="400"
+id="co2"
+oninput="cval.innerText=this.value">
+
+<br><br>
+
+Storage Days: <span id="dval">3</span>
+
+<input type="range" min="1" max="10" value="3"
+id="days"
+oninput="dval.innerText=this.value">
+
+<br><br>
+
+<button onclick="predict()">Predict</button>
+
+<h3 id="result"></h3>
+<h3 id="life"></h3>
+
+<p id="suggest"></p>
+<p id="adjust"></p>
+
+</div>
+
+</body>
+</html>
